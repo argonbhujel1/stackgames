@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Stack Tower</title>
+<meta name="claude:search" content="A one-tap arcade stacking game with neon glow, particles, combo streaks, sound effects and three color themes. Tap to drop a sliding block on the tower; overhang is cut off. Tracks best score. Similar to the classic Stack game.">
+<style>
+:root{--bg:#0d0f1a;--fg:#fff;--card:rgba(20,22,40,.82)}
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]){--bg:#e9e6f5;--fg:#16182b;--card:rgba(255,255,255,.88)}}
+:root[data-theme="light"]{--bg:#e9e6f5;--fg:#16182b;--card:rgba(255,255,255,.88)}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;align-items:center;justify-content:center;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+#wrap{position:relative;height:100%;max-height:680px;aspect-ratio:360/560;max-width:100%;border-radius:20px;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,.4)}
+canvas{width:100%;height:100%;display:block}
+#hud{position:absolute;top:12px;left:0;right:0;text-align:center;pointer-events:none;color:#fff;text-shadow:0 2px 12px rgba(0,0,0,.5)}
+#score{font-size:60px;font-weight:900;line-height:1}
+#sub{font-size:13px;opacity:.8;margin-top:4px;letter-spacing:.08em}
+#btns{position:absolute;top:12px;right:12px;display:flex;gap:8px}
+#btns button{width:38px;height:38px;border-radius:50%;border:0;background:rgba(255,255,255,.18);color:#fff;font-size:18px;cursor:pointer;backdrop-filter:blur(6px)}
+#card{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:78%;background:var(--card);backdrop-filter:blur(10px);border-radius:20px;padding:22px 16px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.35)}
+#card h1{margin:0 0 6px;font-size:32px;letter-spacing:.03em}
+#card p{margin:4px 0;opacity:.85;font-size:15px}
+#card .big{font-size:44px;font-weight:900;margin:6px 0}
+#play{margin-top:12px;padding:12px 30px;font-size:17px;font-weight:700;border:0;border-radius:30px;background:linear-gradient(135deg,#ff5fa2,#ffb347);color:#fff;cursor:pointer}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<div id="wrap">
+<canvas id="c"></canvas>
+<div id="hud"><div id="score">0</div><div id="sub"></div></div>
+<div id="btns"><button id="snd" title="Sound">🔊</button><button id="thm" title="Theme">🎨</button></div>
+<div id="card"><h1 id="ttl">STACK TOWER</h1><div class="big hide" id="fin"></div><p id="info">Tap to drop the block and build the tallest tower!</p><p id="bst"></p><button id="play">▶ Play</button></div>
+</div>
+<script>
+const c=document.getElementById('c'),x=c.getContext('2d');
+const W=360,H=560,BH=26,dpr=Math.min(2,window.devicePixelRatio||1);
+c.width=W*dpr;c.height=H*dpr;x.scale(dpr,dpr);
+const $=id=>document.getElementById(id);
+const THEMES=[{n:'Neon',h:280,s:85,l:62},{n:'Sunset',h:10,s:90,l:60},{n:'Ocean',h:190,s:80,l:55}];
+let ti=0,best=0,muted=false;
+try{best=+localStorage.getItem('stackBest')||0;ti=+localStorage.getItem('stackTheme')||0;muted=localStorage.getItem('stackMute')=='1'}catch(e){}
+$('snd').textContent=muted?'🔇':'🔊';
+let stack,cur,speed,score,state='menu',cam,camT,bits,parts,pops,combo,maxCombo,shake=0,t=0;
+const stars=Array.from({length:50},()=>({x:Math.random()*W,y:Math.random()*H*2,r:Math.random()*1.6+.4,p:Math.random()*6}));
+let AC=null;
+let OUT=null;
+function initOut(){const m=AC.createGain();m.gain.value=.9;const comp=AC.createDynamicsCompressor(),dl=AC.createDelay(),fb=AC.createGain(),wet=AC.createGain(),lp=AC.createBiquadFilter();dl.delayTime.value=.22;fb.gain.value=.3;wet.gain.value=.28;lp.type='lowpass';lp.frequency.value=2800;m.connect(comp);m.connect(dl);dl.connect(lp);lp.connect(fb);fb.connect(dl);lp.connect(wet);wet.connect(comp);comp.connect(AC.destination);OUT=m}
+function beep(f,d,type,v){if(muted)return;try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();if(AC.state==='suspended')AC.resume();if(!OUT)initOut();const n=AC.currentTime,o=AC.createOscillator(),g=AC.createGain();o.type=(type==='sawtooth')?'sine':(type||'sine');o.frequency.setValueAtTime(f,n);if(f<150&&d>.1)o.frequency.exponentialRampToValueAtTime(f*.55,n+d);g.gain.setValueAtTime(.0001,n);g.gain.linearRampToValueAtTime((v||.15)*.8,n+.012);g.gain.exponentialRampToValueAtTime(.0001,n+d);o.connect(g);g.connect(OUT);o.start(n);o.stop(n+d+.05)}catch(e){}}
+const SC=[0,2,4,7,9];
+function note(i,o){return 261.6*Math.pow(2,(SC[i%5]+12*(Math.floor(i/5)%3+(o||0)))/12)}
+let mt=null,mstep=0;
+function music(){clearInterval(mt);if(muted||state!=='play')return;const iv=Math.max(190,360-score*4),P=[0,2,4,2,5,4,2,1];mt=setInterval(()=>{if(state!=='play'||muted){clearInterval(mt);return}beep(note(P[mstep%8],0),.55,'sine',.04);if(mstep%8===0)beep(note(mstep%32<16?0:3,-1),1,'sine',.07);mstep++},iv)}
+function vib(n){try{navigator.vibrate&&navigator.vibrate(n)}catch(e){}}
+function col(i,a){const T=THEMES[ti];return `hsl(${(T.h+i*9)%360},${T.s}%,${T.l}%${a?','+a:''})`.replace('%,'+a,'%)').replace(/\)$/,'')+')'}
+function hsl(h,s,l,a){return `hsla(${h%360},${s}%,${l}%,${a==null?1:a})`}
+function bc(i,l){const T=THEMES[ti];return hsl(T.h+i*9,T.s,T.l+(l||0))}
+function reset(){
+  stack=[{x:80,w:200}];cur={x:0,w:200,dir:1};speed=2.4;score=0;cam=0;camT=0;bits=[];parts=[];pops=[];combo=0;maxCombo=0;
+  $('score').textContent=0;$('sub').textContent='';
+}
+function start(){reset();state='play';$('card').classList.add('hide');beep(440,.1,'triangle');mstep=0;music()}
+function burst(px,py,n,hue){for(let i=0;i<n;i++){const a=Math.random()*6.28,s=Math.random()*4+1;parts.push({x:px,y:py,vx:Math.cos(a)*s,vy:Math.sin(a)*s-2,life:1,h:hue})}}
+function tap(){
+  if(state!=='play')return;
+  const top=stack[stack.length-1],n=stack.length;
+  const l=Math.max(cur.x,top.x),r=Math.min(cur.x+cur.w,top.x+top.w);
+  if(r-l<=0){bits.push({x:cur.x,w:cur.w,i:n,off:0,vy:0});end();return}
+  const by=H-60-(n+1)*BH+cam;
+  let nx,nw,perfect=Math.abs(cur.x-top.x)<5;
+  if(perfect){
+    nx=top.x;nw=top.w;combo++;maxCombo=Math.max(maxCombo,combo);
+    if(combo>=3)nw=Math.min(200,nw+8),nx=Math.max(0,Math.min(W-nw,nx-4));
+    burst(nx+nw/2,by+BH/2,18+combo*3,THEMES[ti].h+n*9);
+    pops.push({t:combo>1?'PERFECT x'+combo:'PERFECT!',y:by,life:1});
+    beep(note(combo+4,1),.55,'sine',.2);beep(note(combo+4,1)*2,.4,'sine',.07);vib(15);
+  }else{
+    combo=0;nx=l;nw=r-l;
+    if(cur.x<top.x)bits.push({x:cur.x,w:top.x-cur.x,i:n,off:0,vy:0});
+    else bits.push({x:r,w:cur.x+cur.w-r,i:n,off:0,vy:0});
+    beep(note(n),.18,'sine',.2);beep(90,.14,'sine',.3);shake=4;
+  }
+  stack.push({x:nx,w:nw});score++;$('score').textContent=score;
+  $('sub').textContent=combo>1?'🔥 COMBO x'+combo:'';
+  speed=Math.min(7.5,2.4+score*.1);if(score%5===0)music();
+  cur={x:cur.dir>0?0:W-nw,w:nw,dir:-cur.dir};
+  camT=Math.max(0,stack.length-9)*BH;
+}
+function end(){
+  state='over';shake=10;vib([60,40,60]);[392,330,262,196].forEach((f,i)=>setTimeout(()=>beep(f,.45,'triangle',.18),i*140));
+  const nb=score>best;if(nb){best=score;try{localStorage.setItem('stackBest',best)}catch(e){}}
+  $('ttl').textContent=nb&&score>0?'🏆 NEW BEST!':'GAME OVER';
+  $('fin').textContent=score;$('fin').classList.remove('hide');
+  $('info').textContent='Max combo: '+maxCombo;
+  $('bst').textContent='Best: '+best;$('play').textContent='↻ Retry';
+  setTimeout(()=>{if(state==='over')$('card').classList.remove('hide')},450);
+}
+function draw(){
+  t+=.02;
+  const T=THEMES[ti],hh=T.h+score*3;
+  const g=x.createLinearGradient(0,0,0,H);g.addColorStop(0,hsl(hh,55,14));g.addColorStop(1,hsl(hh+50,65,32));
+  x.fillStyle=g;x.fillRect(0,0,W,H);
+  stars.forEach(s=>{x.fillStyle=`rgba(255,255,255,${.35+.35*Math.sin(t*3+s.p)})`;const yy=((s.y+cam*.25)%(H*1.1));x.beginPath();x.arc(s.x,yy,s.r,0,6.28);x.fill()});
+  x.save();
+  if(shake>0){x.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);shake*=.85;if(shake<.3)shake=0}
+  const base=H-60+cam;
+  stack.forEach((b,i)=>{
+    const y=base-(i+1)*BH;
+    x.shadowColor=bc(i,10);x.shadowBlur=12;
+    x.fillStyle=bc(i);x.fillRect(b.x,y,b.w,BH-2);
+    x.shadowBlur=0;x.fillStyle='rgba(255,255,255,.28)';x.fillRect(b.x,y,b.w,5);
+    x.fillStyle='rgba(0,0,0,.18)';x.fillRect(b.x,y+BH-8,b.w,6);
+  });
+  if(state==='play'){
+    const n=stack.length,y=base-(n+1)*BH,top=stack[n-1];
+    x.fillStyle='rgba(255,255,255,.07)';x.fillRect(top.x,y-400,top.w,400+BH);
+    x.shadowColor='#fff';x.shadowBlur=18;x.fillStyle=bc(n);x.fillRect(cur.x,y,cur.w,BH-2);x.shadowBlur=0;
+    x.fillStyle='rgba(255,255,255,.35)';x.fillRect(cur.x,y,cur.w,5);
+  }
+  bits.forEach(b=>{b.vy+=.6;b.off+=b.vy;x.globalAlpha=Math.max(0,1-b.off/260);x.fillStyle=bc(b.i);x.fillRect(b.x,base-(b.i+1)*BH+b.off,b.w,BH-2);x.globalAlpha=1});
+  bits=bits.filter(b=>b.off<260);
+  parts.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=.18;p.life-=.025;x.fillStyle=hsl(p.h,90,70,Math.max(0,p.life));x.fillRect(p.x,p.y,4,4)});
+  parts=parts.filter(p=>p.life>0);
+  pops.forEach(p=>{p.y-=.8;p.life-=.02;x.globalAlpha=Math.max(0,p.life);x.fillStyle='#fff';x.font='800 22px system-ui';x.textAlign='center';x.shadowColor='#000';x.shadowBlur=8;x.fillText(p.t,W/2,p.y);x.shadowBlur=0;x.globalAlpha=1});
+  pops=pops.filter(p=>p.life>0);
+  x.restore();
+}
+function loop(){
+  if(state==='play'){
+    cur.x+=cur.dir*speed;
+    if(cur.x<0){cur.x=0;cur.dir=1}
+    if(cur.x+cur.w>W){cur.x=W-cur.w;cur.dir=-1}
+  }
+  cam+=(camT-cam)*.12;draw();requestAnimationFrame(loop);
+}
+$('wrap').addEventListener('pointerdown',e=>{if(e.target.closest('button')||e.target.closest('#card'))return;e.preventDefault();tap()});
+addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();state==='play'?tap():start()}});
+$('play').onclick=start;
+$('snd').onclick=()=>{muted=!muted;if(!muted)music();$('snd').textContent=muted?'🔇':'🔊';try{localStorage.setItem('stackMute',muted?'1':'0')}catch(e){}};
+$('thm').onclick=()=>{ti=(ti+1)%THEMES.length;try{localStorage.setItem('stackTheme',ti)}catch(e){}$('sub').textContent='Theme: '+THEMES[ti].n;setTimeout(()=>{if(state!=='play')$('sub').textContent=''},1200)};
+$('bst').textContent='Best: '+best;
+reset();loop();
+</script>
+</body>
+</html>
